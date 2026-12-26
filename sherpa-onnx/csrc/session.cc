@@ -135,6 +135,26 @@ static void SplitProviderAndConfig(
   }
 }
 
+bool IsCudaUsable() {
+  static const bool usable = [] {
+    const std::vector<std::string> providers = Ort::GetAvailableProviders();
+    if (std::find(providers.begin(), providers.end(),
+                  "CUDAExecutionProvider") == providers.end()) {
+      return false;
+    }
+    try {
+      Ort::SessionOptions sess_opts;
+      OrtCUDAProviderOptions options;
+      sess_opts.AppendExecutionProvider_CUDA(options);
+      return true;
+    } catch (const Ort::Exception &e) {
+      SHERPA_ONNX_LOGE("Failed to enable CUDA: %s", e.what());
+      return false;
+    }
+  }();
+  return usable;
+}
+
 Ort::SessionOptions GetSessionOptionsImpl(
     int32_t num_threads, const std::string &provider_str,
     const ProviderConfig *provider_config /*= nullptr*/) {
@@ -329,8 +349,7 @@ Ort::SessionOptions GetSessionOptionsImpl(
       // if TRT not available, CUDA will be used
     }
     case Provider::kCUDA: {
-      if (std::find(available_providers.begin(), available_providers.end(),
-                    "CUDAExecutionProvider") != available_providers.end()) {
+      if (IsCudaUsable()) {
         // The CUDA provider is available, proceed with setting the options
         OrtCUDAProviderOptions options;
 
@@ -347,7 +366,8 @@ Ort::SessionOptions GetSessionOptionsImpl(
         sess_opts.AppendExecutionProvider_CUDA(options);
       } else {
         SHERPA_ONNX_LOGE(
-            "Please compile with -DSHERPA_ONNX_ENABLE_GPU=ON. Available "
+            "CUDA cannot be used: compile with -DSHERPA_ONNX_ENABLE_GPU=ON and "
+            "install the CUDA and cuDNN libraries it needs. Available "
             "providers: %s. Fallback to cpu!",
             os.str().c_str());
       }
