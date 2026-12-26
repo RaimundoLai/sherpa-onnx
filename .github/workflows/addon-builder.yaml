@@ -29,7 +29,7 @@ jobs:
         shell: bash
         run: |
           curl -SL -O https://github.com/microsoft/onnxruntime/releases/download/v1.28.2/onnxruntime-win-x64-gpu_cuda12-1.28.2.zip
-          unzip -q onnxruntime-win-x64-gpu_cuda12-1.28.2.zip
+          7z x -y onnxruntime-win-x64-gpu_cuda12-1.28.2.zip
           rm onnxruntime-win-x64-gpu_cuda12-1.28.2.zip
 
       - name: Build sherpa-onnx (CUDA 12)
@@ -99,7 +99,7 @@ jobs:
         shell: bash
         run: |
           curl -SL -O https://github.com/microsoft/onnxruntime/releases/download/v1.28.2/onnxruntime-win-x64-gpu_cuda13-1.28.2.zip
-          unzip -q onnxruntime-win-x64-gpu_cuda13-1.28.2.zip
+          7z x -y onnxruntime-win-x64-gpu_cuda13-1.28.2.zip
           rm onnxruntime-win-x64-gpu_cuda13-1.28.2.zip
 
       - name: Build sherpa-onnx (CUDA 13)
@@ -168,7 +168,7 @@ jobs:
         shell: bash
         run: |
           curl -SL -O https://github.com/microsoft/onnxruntime/releases/download/v1.28.2/onnxruntime-win-x64-1.28.2.zip
-          unzip -q onnxruntime-win-x64-1.28.2.zip
+          7z x -y onnxruntime-win-x64-1.28.2.zip
           rm onnxruntime-win-x64-1.28.2.zip
 
       - name: Build sherpa-onnx
@@ -424,7 +424,7 @@ jobs:
             onnxruntime_version: 1.22.0
             output_name: sherpa-onnx-macos-x64
           # Use the requested Apple Silicon package.
-          - os: macos-14
+          - os: macos-15
             arch: arm64
             onnxruntime_arch: arm64
             onnxruntime_version: 1.28.2
