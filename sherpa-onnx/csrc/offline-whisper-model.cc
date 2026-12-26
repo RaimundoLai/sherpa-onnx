@@ -34,7 +34,7 @@ namespace sherpa_onnx {
 namespace {
 
 static inline bool IsCudaProvider(const std::string &provider) {
-  return provider == "cuda";
+  return provider == "cuda" && IsCudaUsable();
 }
 
 }  // namespace

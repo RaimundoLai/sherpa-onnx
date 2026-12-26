@@ -112,7 +112,7 @@ static inline bool IsCudaProvider(const std::string &provider) {
   auto p = ToLower(provider);
   // Keep it conservative. We only enable IO binding policy below when we
   // are on CUDA; other EPs keep the existing behavior.
-  return p == "cuda" || (p.size() > 4 && p.find("cuda") == 0);
+  return p.find("cuda") == 0 && IsCudaUsable();
 }
 
 // Get the element type of a session input tensor.

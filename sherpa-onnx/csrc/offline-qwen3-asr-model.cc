@@ -113,7 +113,7 @@ inline bool IsCudaProvider(const std::string &provider) {
   std::transform(p.begin(), p.end(), p.begin(), [](unsigned char c) {
     return static_cast<char>(std::tolower(c));
   });
-  return p == "cuda" || (p.size() > 4 && p.find("cuda") == 0);
+  return p.find("cuda") == 0 && IsCudaUsable();
 }
 
 }  // namespace
