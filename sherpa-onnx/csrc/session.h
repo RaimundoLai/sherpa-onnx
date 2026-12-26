@@ -14,6 +14,12 @@
 
 namespace sherpa_onnx {
 
+// Whether sessions can run with CUDA here: this ONNX Runtime has the CUDA
+// provider, and the CUDA and cuDNN libraries that it needs are found. Checked
+// once. GetSessionOptions() falls back to the CPU when it is false, so code that
+// binds data to the GPU must ask too.
+bool IsCudaUsable();
+
 Ort::SessionOptions GetSessionOptionsImpl(
     int32_t num_threads, const std::string &provider_str,
     const ProviderConfig *provider_config = nullptr);
