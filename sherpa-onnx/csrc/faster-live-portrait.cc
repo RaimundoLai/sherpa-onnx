@@ -2,9 +2,11 @@
 
 #include "sherpa-onnx/csrc/faster-live-portrait.h"
 
+#include <cstdio>
 #include <cstring>
 #include <limits>
 #include <memory>
+#include <mutex>
 #include <stdexcept>
 #include <string>
 #include <unordered_map>
@@ -15,6 +17,7 @@
 #include "sherpa-onnx/csrc/file-utils.h"
 #include "sherpa-onnx/csrc/macros.h"
 #include "sherpa-onnx/csrc/onnx-utils.h"
+#include "sherpa-onnx/csrc/provider.h"
 #include "sherpa-onnx/csrc/session.h"
 #include "sherpa-onnx/csrc/text-utils.h"
 
@@ -150,13 +153,43 @@ void CopyTensorBytes(const Ort::Value &value, std::vector<uint8_t> *data) {
   std::memcpy(data->data(), value.GetTensorData<T>(), data->size());
 }
 
+// The warping model samples 5-D volumes with GridSample. The CUDA provider of
+// ONNX Runtime can do that since 1.25; before that it takes 4-D inputs only and
+// fails. Builds for CUDA older than 12.8 come with such an old ONNX Runtime.
+bool CudaLacksVolumetricGridSample() {
+  int32_t major = 0;
+  int32_t minor = 0;
+  if (std::sscanf(OrtGetApiBase()->GetVersionString(), "%d.%d", &major,
+                  &minor) != 2) {
+    return false;
+  }
+  return major < 1 || (major == 1 && minor < 25);
+}
+
+// The provider may come with a config file, as in "cuda:my.config".
+bool UsesCuda(const std::string &provider) {
+  const std::string name = Trim(provider.substr(0, provider.find(':')));
+  const Provider p = StringToProvider(name);
+  return p == Provider::kCUDA || p == Provider::kTRT;
+}
+
+// ONNX Runtime names the operator that failed: "Non-zero status code returned
+// while running GridSample node". Anything else, such as too little GPU memory
+// or a wrong input, is no reason to leave the GPU.
+bool IsGridSampleFailure(const Ort::Exception &e) {
+  return std::strstr(e.what(), "running GridSample node") != nullptr;
+}
+
 }  // namespace
 
 class FasterLivePortraitModelSet::Impl {
  public:
   struct ModelSession {
     FasterLivePortraitModelInfo info;
-    std::unique_ptr<Ort::Session> session;
+    // Guarded by mutex: a run may replace the session with one on the CPU.
+    std::shared_ptr<Ort::Session> session;
+    bool can_move_to_cpu = false;
+    std::mutex mutex;
     std::vector<std::string> input_names;
     std::vector<const char *> input_names_ptr;
     std::vector<std::string> output_names;
@@ -171,6 +204,9 @@ class FasterLivePortraitModelSet::Impl {
 
     const int32_t num_threads = config.num_threads > 0 ? config.num_threads : 1;
     const std::string provider = config.provider.empty() ? "cpu" : config.provider;
+    num_threads_ = num_threads;
+    const bool can_move_to_cpu =
+        UsesCuda(provider) && CudaLacksVolumetricGridSample();
 
     models.reserve(config.models.size());
     infos.reserve(config.models.size());
@@ -197,10 +233,14 @@ class FasterLivePortraitModelSet::Impl {
                                     model_config.name + "' does not exist: " +
                                     model_config.path);
       }
-      auto &ort_env = GetOrtEnv();
-      auto options = GetSessionOptions(num_threads, provider);
-      model->session = std::make_unique<Ort::Session>(
-          ort_env, SHERPA_ONNX_TO_ORT_PATH(model_config.path), options);
+      model->can_move_to_cpu = can_move_to_cpu;
+      try {
+        model->session = OpenSession(model_config.path, provider);
+      } catch (const Ort::Exception &e) {
+        if (!can_move_to_cpu) throw;
+        model->session = OpenOnCpu(model->info, e.what());
+        model->can_move_to_cpu = false;
+      }
       GetInputNames(model->session.get(), &model->input_names,
                     &model->input_names_ptr);
       GetOutputNames(model->session.get(), &model->output_names,
@@ -231,9 +271,61 @@ class FasterLivePortraitModelSet::Impl {
     }
   }
 
+  std::vector<Ort::Value> Run(ModelSession *model,
+                              const std::vector<Ort::Value> &inputs) const {
+    std::shared_ptr<Ort::Session> session;
+    bool can_move_to_cpu = false;
+    {
+      std::lock_guard<std::mutex> lock(model->mutex);
+      session = model->session;
+      can_move_to_cpu = model->can_move_to_cpu;
+    }
+    try {
+      return RunSession(session.get(), *model, inputs);
+    } catch (const Ort::Exception &e) {
+      if (!IsGridSampleFailure(e)) throw;
+      std::lock_guard<std::mutex> lock(model->mutex);
+      // Another run may have moved the model while this one was failing.
+      if (model->session == session) {
+        if (!can_move_to_cpu) throw;
+        model->session = OpenOnCpu(model->info, e.what());
+        model->can_move_to_cpu = false;
+      }
+      session = model->session;
+    }
+    return RunSession(session.get(), *model, inputs);
+  }
+
   std::vector<std::unique_ptr<ModelSession>> models;
   std::vector<FasterLivePortraitModelInfo> infos;
   std::unordered_map<std::string, size_t> model_indices;
+
+ private:
+  std::shared_ptr<Ort::Session> OpenSession(const std::string &path,
+                                            const std::string &provider) const {
+    auto options = GetSessionOptions(num_threads_, provider);
+    return std::make_shared<Ort::Session>(
+        GetOrtEnv(), SHERPA_ONNX_TO_ORT_PATH(path), options);
+  }
+
+  std::shared_ptr<Ort::Session> OpenOnCpu(
+      const FasterLivePortraitModelInfo &info, const char *reason) const {
+    SHERPA_ONNX_LOGE(
+        "FasterLivePortrait model '%s' does not work with CUDA and ONNX "
+        "Runtime %s (CUDA 12.8 or newer is needed): %s. Fallback to cpu!",
+        info.name.c_str(), OrtGetApiBase()->GetVersionString(), reason);
+    return OpenSession(info.path, "cpu");
+  }
+
+  static std::vector<Ort::Value> RunSession(
+      Ort::Session *session, const ModelSession &model,
+      const std::vector<Ort::Value> &inputs) {
+    return session->Run({}, model.input_names_ptr.data(), inputs.data(),
+                        inputs.size(), model.output_names_ptr.data(),
+                        model.output_names_ptr.size());
+  }
+
+  int32_t num_threads_ = 1;
 };
 
 FasterLivePortraitModelSet::FasterLivePortraitModelSet(
@@ -258,7 +350,7 @@ std::vector<FasterLivePortraitTensorOutput> FasterLivePortraitModelSet::Run(
     throw std::invalid_argument("Unknown FasterLivePortrait model: " +
                                 model_name);
   }
-  const auto &model = *impl_->models[index->second];
+  auto &model = *impl_->models[index->second];
   if (inputs.size() != model.info.inputs.size()) {
     throw std::invalid_argument("Model '" + model_name + "' expects " +
                                 std::to_string(model.info.inputs.size()) +
@@ -316,9 +408,7 @@ std::vector<FasterLivePortraitTensorOutput> FasterLivePortraitModelSet::Run(
     ort_inputs.push_back(MakeTensor(*input, memory_info));
   }
 
-  auto ort_outputs = model.session->Run(
-      {}, model.input_names_ptr.data(), ort_inputs.data(), ort_inputs.size(),
-      model.output_names_ptr.data(), model.output_names_ptr.size());
+  auto ort_outputs = impl_->Run(&model, ort_inputs);
 
   std::vector<FasterLivePortraitTensorOutput> outputs;
   outputs.reserve(ort_outputs.size());

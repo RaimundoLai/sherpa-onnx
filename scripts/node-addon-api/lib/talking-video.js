@@ -1410,6 +1410,8 @@ function createTalkingVideoPipeline(options = {}) {
   });
   // ORT 1.28.2 CUDA supports the 5-D GridSample used by the converted
   // opset-20 warping model; callers may still select CPU for compatibility.
+  // With the older ORT of builds for CUDA below 12.8 the native code moves a
+  // model that CUDA cannot run to the CPU.
   const warpingPortrait = provider === warpingProvider ? portrait :
     new FasterLivePortrait({
       provider: warpingProvider,
