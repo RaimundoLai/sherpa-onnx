@@ -1,0 +1,192 @@
+name: Build npm-addon (CUDA below 12.8)
+
+# The CUDA builds for computers whose CUDA Toolkit is older than 12.8, made with
+# ONNX Runtime 1.22. They have a branch, a workflow and releases of their own, so
+# that they neither wait for the macOS runners nor replace the "latest" release
+# of the "builder" branch. Everything is built from the "dev" branch.
+on:
+  push:
+    branches:
+      - builder-cuda-legacy
+  workflow_dispatch:
+
+concurrency:
+  group: addon-builder-cuda-legacy
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  npm-addon-win-x64-cuda:
+    runs-on: windows-2022
+    steps:
+      - name: Clone sherpa-onnx repository
+        uses: actions/checkout@v4
+        with:
+          repository: RaimundoLai/sherpa-onnx
+          ref: dev
+
+      - name: Setup Python 3.8
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.8"
+
+      - uses: actions/setup-node@v4
+        with:
+          registry-url: https://registry.npmjs.org
+
+      - name: Download ONNX Runtime 1.22.1 GPU
+        shell: bash
+        run: |
+          curl -SL -O https://github.com/microsoft/onnxruntime/releases/download/v1.22.1/onnxruntime-win-x64-gpu-1.22.1.zip
+          7z x -y onnxruntime-win-x64-gpu-1.22.1.zip
+          rm onnxruntime-win-x64-gpu-1.22.1.zip
+
+      - name: Build sherpa-onnx (CUDA 12)
+        shell: bash
+        run: |
+          export SHERPA_ONNXRUNTIME_LIB_DIR=$PWD/onnxruntime-win-x64-gpu-1.22.1/lib
+          export SHERPA_ONNXRUNTIME_INCLUDE_DIR=$PWD/onnxruntime-win-x64-gpu-1.22.1/include
+          mkdir build
+          cd build
+          cmake \
+            -Wno-dev \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_INSTALL_PREFIX=./install \
+            -DBUILD_SHARED_LIBS=ON \
+            -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF \
+            -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
+            -DSHERPA_ONNX_ENABLE_BINARY=OFF \
+            -DSHERPA_ONNX_ENABLE_GPU=ON \
+            ..
+          cmake --build . --config Release --target install -- -m:6
+          cp -v ../onnxruntime-win-x64-gpu-1.22.1/lib/*.lib ./install/lib/
+          cp -v ../onnxruntime-win-x64-gpu-1.22.1/lib/*.dll ./install/lib/
+
+      - name: Build sherpa-onnx node-addon
+        shell: bash
+        run: |
+          export SHERPA_ONNXRUNTIME_LIB_DIR=$PWD/onnxruntime-win-x64-gpu-1.22.1/lib
+          export SHERPA_ONNXRUNTIME_INCLUDE_DIR=$PWD/onnxruntime-win-x64-gpu-1.22.1/include
+          export SHERPA_ONNX_INSTALL_DIR=$PWD/build/install
+          cd scripts/node-addon-api/
+          npm i
+          ./node_modules/.bin/cmake-js compile --log-level verbose
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          mkdir -p bin artifacts
+          cp scripts/node-addon-api/build/Release/sherpa-onnx.node bin/
+          cp -fv build/install/lib/*.dll bin/
+          # Keep the published addon archive as tar.gz for existing consumers.
+          cd bin && tar -czvf ../artifacts/sherpa-onnx-node-cuda.tar.gz ./*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sherpa-onnx-node-cuda.tar.gz
+          path: artifacts/sherpa-onnx-node-cuda.tar.gz
+
+  npm-addon-linux-x64-cuda:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: RaimundoLai/sherpa-onnx
+          ref: dev
+
+      - uses: actions/setup-node@v4
+        with:
+          registry-url: https://registry.npmjs.org
+
+      - name: Build sherpa-onnx
+        uses: addnab/docker-run-action@v3
+        with:
+          image: quay.io/pypa/manylinux_2_28_x86_64
+          options: |
+            --volume ${{ github.workspace }}/:/home/runner/work/sherpa-onnx/sherpa-onnx
+          shell: bash
+          run: |
+            cd /home/runner/work/sherpa-onnx/sherpa-onnx
+            curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
+            source $HOME/.cargo/env
+            curl -SL -O https://github.com/csukuangfj/onnxruntime-libs/releases/download/v1.22.0/onnxruntime-linux-x64-gpu-1.22.0-patched.zip
+            unzip -q onnxruntime-linux-x64-gpu-1.22.0-patched.zip
+            rm onnxruntime-linux-x64-gpu-1.22.0-patched.zip
+            export SHERPA_ONNXRUNTIME_LIB_DIR=$PWD/onnxruntime-linux-x64-gpu-1.22.0-patched/lib
+            export SHERPA_ONNXRUNTIME_INCLUDE_DIR=$PWD/onnxruntime-linux-x64-gpu-1.22.0-patched/include
+            mkdir build
+            cd build
+            cmake \
+              -DCMAKE_INSTALL_PREFIX=./install \
+              -DBUILD_SHARED_LIBS=ON \
+              -DSHERPA_ONNX_ENABLE_WEBSOCKET=OFF \
+              -DSHERPA_ONNX_ENABLE_PORTAUDIO=OFF \
+              -DSHERPA_ONNX_ENABLE_BINARY=OFF \
+              -DSHERPA_ONNX_ENABLE_GPU=ON \
+              ..
+            make -j2 install
+            cp -v ../onnxruntime-linux-x64-gpu-1.22.0-patched/lib/*.so* ./install/lib/
+
+      - name: Build sherpa-onnx node-addon
+        shell: bash
+        run: |
+          export SHERPA_ONNX_INSTALL_DIR=$PWD/build/install
+          sudo mkdir /shared
+          sudo ln -s $PWD/build /shared/
+          cd scripts/node-addon-api/
+          npm i
+          ./node_modules/.bin/cmake-js compile --log-level verbose
+
+      - name: Package artifact
+        shell: bash
+        run: |
+          sudo chown -R $USER:$USER .
+          mkdir -p bin artifacts
+          cp scripts/node-addon-api/build/Release/sherpa-onnx.node bin/
+          cp -fv build/install/lib/lib*.so* bin/
+          cd bin && tar -czvf ../artifacts/sherpa-onnx-linux-x64-cuda.tar.gz ./*
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: sherpa-onnx-linux-x64-cuda.tar.gz
+          path: artifacts/sherpa-onnx-linux-x64-cuda.tar.gz
+
+  create-release:
+    needs:
+      - npm-addon-win-x64-cuda
+      - npm-addon-linux-x64-cuda
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download all artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: List artifacts
+        run: ls -R artifacts/
+
+      - name: Get current date
+        id: date
+        run: echo "date=$(date +'%Y%m%d-%H%M%S')" >> "$GITHUB_OUTPUT"
+
+      - name: Create Timestamped Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: release-${{ steps.date.outputs.date }}
+          name: npm-addon builds for CUDA below 12.8 ${{ steps.date.outputs.date }}
+          body: |
+            npm-addon builds for a CUDA Toolkit older than 12.8 (Build date: ${{ steps.date.outputs.date }})
+
+            - Windows x64 CUDA 12 / ORT 1.22.1
+            - Linux x64 CUDA 12 / ORT 1.22.0
+
+            The avatar models that this ONNX Runtime cannot run with CUDA run on the CPU.
+            For CUDA 12.8 or newer, the CPU builds and macOS, use the other releases.
+          files: artifacts/**/*.tar.gz
+          draft: false
+          prerelease: false
+          make_latest: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
