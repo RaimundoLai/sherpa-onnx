@@ -24,9 +24,9 @@ namespace sherpa_onnx {
 
 class ByT5TokenizerManual {
 public:
-    static const int32_t PAD_TOKEN_ID = 0;
-    static const int32_t EOS_TOKEN_ID = 1;
-    static const int32_t UNK_TOKEN_ID = 2;
+    static constexpr int32_t PAD_TOKEN_ID = 0;
+    static constexpr int32_t EOS_TOKEN_ID = 1;
+    static constexpr int32_t UNK_TOKEN_ID = 2;
 private:
     std::unordered_map<int, int32_t> byte_to_token_id;
     std::unordered_map<int32_t, int> token_id_to_byte;
