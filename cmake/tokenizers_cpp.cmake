@@ -23,5 +23,11 @@ message(STATUS "tokenizers-cpp binary dir is ${tokenizers_cpp_BINARY_DIR}")
 
 add_subdirectory(${tokenizers_cpp_SOURCE_DIR} ${tokenizers_cpp_BINARY_DIR})
 
+if(WIN32)
+# Recent Rust versions use WaitOnAddress in the standard library, and
+# tokenizers-cpp does not link the library that has it.
+target_link_libraries(tokenizers_c INTERFACE synchronization)
+endif()
+
 set(tokenizers_cpp_SOURCE_DIR ${tokenizers_cpp_SOURCE_DIR} PARENT_SCOPE)
 endfunction()
