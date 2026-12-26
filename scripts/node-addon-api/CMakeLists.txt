@@ -37,6 +37,7 @@ set(srcs
   src/face.cc
   src/faster-live-portrait.cc
   src/keyword-spotting.cc
+  src/libstdcxx-compat.cc
   src/non-streaming-asr.cc
   src/non-streaming-speaker-diarization.cc
   src/non-streaming-speech-denoiser.cc
