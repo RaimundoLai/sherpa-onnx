@@ -423,12 +423,16 @@ jobs:
             onnxruntime_arch: x86_64
             onnxruntime_version: 1.22.0
             output_name: sherpa-onnx-macos-x64
+            # Homebrew has no prebuilt packages for Intel any more: installing
+            # ccache with it compiles Python, z3 and others for hours.
+            ccache_install: binary
           # Use the requested Apple Silicon package.
           - os: macos-15
             arch: arm64
             onnxruntime_arch: arm64
             onnxruntime_version: 1.28.2
             output_name: sherpa-onnx-macos-arm64
+            ccache_install: detect
 
     steps:
       - uses: actions/checkout@v4
@@ -444,6 +448,7 @@ jobs:
         uses: hendrikmuhs/ccache-action@v1.2
         with:
           key: ${{ matrix.os }}-${{ matrix.arch }}
+          install: ${{ matrix.ccache_install }}
 
       - name: Download ONNX Runtime
         shell: bash
