@@ -426,13 +426,15 @@ jobs:
             # Homebrew has no prebuilt packages for Intel any more: installing
             # ccache with it compiles Python, z3 and others for hours.
             ccache_install: binary
-          # Use the requested Apple Silicon package.
-          - os: macos-15
+          # Use the requested Apple Silicon package. It is cross-compiled on
+          # Intel: GitHub often has no free arm64 macOS runner, and cancels the
+          # job after 15 minutes without one.
+          - os: macos-15-intel
             arch: arm64
             onnxruntime_arch: arm64
             onnxruntime_version: 1.28.2
             output_name: sherpa-onnx-macos-arm64
-            ccache_install: detect
+            ccache_install: binary
 
     steps:
       - uses: actions/checkout@v4
@@ -449,6 +451,11 @@ jobs:
         with:
           key: ${{ matrix.os }}-${{ matrix.arch }}
           install: ${{ matrix.ccache_install }}
+
+      - name: Add the Rust target for Apple Silicon
+        if: matrix.arch == 'arm64'
+        shell: bash
+        run: rustup target add aarch64-apple-darwin
 
       - name: Download ONNX Runtime
         shell: bash
@@ -478,6 +485,7 @@ jobs:
             -DSHERPA_ONNX_ENABLE_BINARY=OFF \
             -DCMAKE_OSX_DEPLOYMENT_TARGET='12.0' \
             -DCMAKE_OSX_ARCHITECTURES='${{ matrix.arch == 'arm64' && 'arm64' || 'x86_64' }}' \
+            ${{ matrix.arch == 'arm64' && '-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=arm64' || '' }} \
             ..
           make -j4 install
 
@@ -489,8 +497,9 @@ jobs:
           export SHERPA_ONNXRUNTIME_INCLUDE_DIR=$PWD/onnxruntime/include
           export SHERPA_ONNX_INSTALL_DIR=$PWD/build/install
           cd scripts/node-addon-api/
-          npm i
-          ./node_modules/.bin/cmake-js compile --log-level verbose --CDCMAKE_OSX_DEPLOYMENT_TARGET=12.0
+          # The install script would build for the architecture of the runner.
+          npm i --ignore-scripts
+          ./node_modules/.bin/cmake-js compile --arch ${{ matrix.arch }} --log-level verbose --CDCMAKE_OSX_DEPLOYMENT_TARGET=12.0
 
       - name: Package artifact
         shell: bash
@@ -498,6 +507,10 @@ jobs:
           mkdir -p bin artifacts
           cp scripts/node-addon-api/build/Release/sherpa-onnx.node bin/
           cp -fv build/install/lib/lib*.dylib bin/
+          for f in bin/*; do
+            lipo "$f" -verify_arch ${{ matrix.onnxruntime_arch }} || { echo "$f is not ${{ matrix.onnxruntime_arch }}"; exit 1; }
+            codesign --verify "$f" || echo "$f has no valid signature"
+          done
           cd bin && tar -czvf ../artifacts/${{ matrix.output_name }}.tar.gz ./*
 
       - uses: actions/upload-artifact@v4
